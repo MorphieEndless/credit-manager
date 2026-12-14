@@ -308,11 +308,13 @@ func (s *Service) settleMissingUsage(ctx context.Context, reservation store.Rese
 		if pending.hasUsage && pending.hasAuth {
 			delete(s.authPending, reservation.ID)
 		}
+		_ = s.store.SyncAuthSpendCapForLedger(ctx, ledgerID)
 	} else {
 		if _, err := s.store.Settle(ctx, settlement); err != nil {
 			return err
 		}
 	}
+	_ = s.store.SyncAuthSpendCapForLedger(ctx, ledgerID)
 	return nil
 }
 
@@ -352,7 +354,11 @@ func (s *Service) applyHostUsage(ctx context.Context, ledgerID string, usage mon
 		return err
 	}
 	if price.IsPerImage() && usage.Images <= 0 {
-		return s.store.UpdateUsageDetail(ctx, ledgerID, usage, entry.CostMicroUSD)
+		if err := s.store.UpdateUsageDetail(ctx, ledgerID, usage, entry.CostMicroUSD); err != nil {
+			return err
+		}
+		_ = s.store.SyncAuthSpendCapForLedger(ctx, ledgerID)
+		return nil
 	}
 	cost, err := money.CostFor(usage, price, entry.Model, entry.Auth.Provider)
 	if err != nil {
@@ -361,7 +367,11 @@ func (s *Service) applyHostUsage(ctx context.Context, ledgerID string, usage mon
 	if price == (money.PricePerMTok{}) && entry.PricingRuleID == nil {
 		cost = 0
 	}
-	return s.store.UpdateUsageDetail(ctx, ledgerID, usage, cost)
+	if err := s.store.UpdateUsageDetail(ctx, ledgerID, usage, cost); err != nil {
+		return err
+	}
+	_ = s.store.SyncAuthSpendCapForLedger(ctx, ledgerID)
+	return nil
 }
 
 func (s *Service) priceForUsage(ctx context.Context, entry store.UsageEntry, usage money.TokenUsage, serviceTier string) (money.PricePerMTok, error) {
@@ -407,6 +417,9 @@ func (s *Service) settleWithAuth(ctx context.Context, settlement store.Settlemen
 	}
 	settlement.Auth = s.AuthForSettlement(settlement.ReservationID, settlement.LedgerID)
 	_, err := s.store.Settle(ctx, settlement)
+	if err == nil {
+		_ = s.store.SyncAuthSpendCapForLedger(ctx, settlement.LedgerID)
+	}
 	return err
 }
 

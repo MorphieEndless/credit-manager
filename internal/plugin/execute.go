@@ -60,6 +60,11 @@ func execute(raw []byte) ([]byte, error) {
 		recordRejectedAttempt(ctx, svc, key, firstNonEmpty(req.Model, "unknown"), "failed", service.SourceAttemptRejected, code+":"+err.Error())
 		return errorEnvelope(code, err.Error()), nil
 	}
+	if service.IsAISModel(plan.Model) && !svc.HasAvailableAISCap(ctx) {
+		msg := "AIS API key spend cap ($10.00) exceeded"
+		recordRejectedAttempt(ctx, svc, key, plan.Model, "failed", service.SourceAttemptRejected, "ais_cap_exceeded:"+msg)
+		return errorEnvelope("ais_cap_exceeded", msg), nil
+	}
 	reservation, err := svc.Reserve(ctx, key, plan, "")
 	if err != nil {
 		code := "limit_rejected"
@@ -73,7 +78,8 @@ func execute(raw []byte) ([]byte, error) {
 	// the row finalized, so this is a no-op on the success path.
 	defer svc.ReleaseIfHeld(ctx, reservation.ID, "unsettled_exit")
 	defer func() { _ = svc.FinishExecution(ctx, reservation.ID) }()
-	svc.TrackAuthCapture(reservation.ID, plan.Model, req.Model)
+	upstreamModel, routedAIS := svc.ResolveUpstreamModelForExecution(ctx, key, req.Model)
+	svc.TrackAuthCapture(reservation.ID, plan.Model, req.Model, upstreamModel)
 	if err := admitExecutorAuth(ctx, svc, reservation.ID, req.ExecutorRequest); err != nil {
 		settleAttemptOrRelease(ctx, svc, reservation, plan.Model, "failed", service.SourceAttemptFailed, "auth_concurrency:"+err.Error())
 		return errorEnvelope("limit_rejected", err.Error()), nil
@@ -81,8 +87,15 @@ func execute(raw []byte) ([]byte, error) {
 	stopHeartbeat := startReservationHeartbeat(svc, reservation.ID)
 	defer stopHeartbeat()
 
+	execReq := req.ExecutorRequest
+	execReq.Model = upstreamModel
 	startedAt := time.Now()
-	hostBody, headers, status, errHost := hostModelExecute(req.HostCallbackID, req.ExecutorRequest, body, false, hostExecOptions{ReservationID: reservation.ID})
+	hostBody, headers, status, errHost := hostModelExecute(req.HostCallbackID, execReq, body, false, hostExecOptions{ReservationID: reservation.ID})
+	if routedAIS && (errHost != nil || status >= 400) && !strings.EqualFold(upstreamModel, strings.TrimSpace(req.Model)) {
+		execReq.Model = strings.TrimSpace(req.Model)
+		startedAt = time.Now()
+		hostBody, headers, status, errHost = hostModelExecute(req.HostCallbackID, execReq, body, false, hostExecOptions{ReservationID: reservation.ID})
+	}
 	completedAt := time.Now()
 	metrics := usageMetricsFromRequest(body, startedAt, completedAt, resultFromStatus(status))
 	if errHost != nil {
@@ -153,6 +166,11 @@ func runStream(ctx context.Context, svc *service.Service, req rpcExecutorRequest
 		recordRejectedAttempt(ctx, svc, key, firstNonEmpty(req.Model, "unknown"), "failed", service.SourceAttemptRejected, "reserve_rejected:"+err.Error())
 		return err
 	}
+	if service.IsAISModel(plan.Model) && !svc.HasAvailableAISCap(ctx) {
+		msg := "AIS API key spend cap ($10.00) exceeded"
+		recordRejectedAttempt(ctx, svc, key, plan.Model, "failed", service.SourceAttemptRejected, "ais_cap_exceeded:"+msg)
+		return errors.New(msg)
+	}
 	reservation, err := svc.Reserve(ctx, key, plan, "")
 	if err != nil {
 		recordRejectedAttempt(ctx, svc, key, plan.Model, "failed", service.SourceAttemptRejected, "limit_rejected:"+err.Error())
@@ -164,7 +182,8 @@ func runStream(ctx context.Context, svc *service.Service, req rpcExecutorRequest
 		settleAttemptOrRelease(ctx, svc, reservation, plan.Model, "cancelled", service.SourceAttemptCancelled, "client_disconnected_before_upstream")
 		return errClientDisconnectedBeforeUpstream
 	}
-	svc.TrackAuthCapture(reservation.ID, plan.Model, req.Model)
+	upstreamModel, routedAIS := svc.ResolveUpstreamModelForExecution(ctx, key, req.Model)
+	svc.TrackAuthCapture(reservation.ID, plan.Model, req.Model, upstreamModel)
 	if err := admitExecutorAuth(ctx, svc, reservation.ID, req.ExecutorRequest); err != nil {
 		settleAttemptOrRelease(ctx, svc, reservation, plan.Model, "failed", service.SourceAttemptFailed, "auth_concurrency:"+err.Error())
 		return err
@@ -178,26 +197,41 @@ func runStream(ctx context.Context, svc *service.Service, req rpcExecutorRequest
 
 	startedAt := time.Now()
 	body = requestBodyWithStreamUsage(body, req.SourceFormat, req.Format)
-	raw, err := callHost(pluginabi.MethodHostModelExecuteStream, hostModelExecutionRequest{
-		HostModelExecutionRequest: pluginapi.HostModelExecutionRequest{
-			EntryProtocol: firstNonEmpty(req.SourceFormat, "openai"),
-			ExitProtocol:  firstNonEmpty(req.SourceFormat, req.Format, "openai"),
-			Model:         strings.TrimSpace(req.Model),
-			Stream:        true,
-			Body:          body,
-			Headers:       forwardHeaders(req.Headers, body, reservation.ID),
-			Query:         req.Query,
-			Alt:           req.Alt,
-		},
-		HostCallbackID: req.HostCallbackID,
-	})
-	if err != nil {
-		settleAttemptOrRelease(ctx, svc, reservation, plan.Model, "failed", service.SourceAttemptFailed, "upstream_stream_error")
-		return err
+	openHostStream := func(targetModel string) (pluginapi.HostModelStreamResponse, string, error) {
+		raw, err := callHost(pluginabi.MethodHostModelExecuteStream, hostModelExecutionRequest{
+			HostModelExecutionRequest: pluginapi.HostModelExecutionRequest{
+				EntryProtocol: firstNonEmpty(req.SourceFormat, "openai"),
+				ExitProtocol:  firstNonEmpty(req.SourceFormat, req.Format, "openai"),
+				Model:         strings.TrimSpace(targetModel),
+				Stream:        true,
+				Body:          body,
+				Headers:       forwardHeaders(req.Headers, body, reservation.ID),
+				Query:         req.Query,
+				Alt:           req.Alt,
+			},
+			HostCallbackID: req.HostCallbackID,
+		})
+		if err != nil {
+			return pluginapi.HostModelStreamResponse{}, "upstream_stream_error", err
+		}
+		var st pluginapi.HostModelStreamResponse
+		if err := json.Unmarshal(raw, &st); err != nil {
+			return pluginapi.HostModelStreamResponse{}, "bad_host_stream", err
+		}
+		return st, "", nil
 	}
-	var stream pluginapi.HostModelStreamResponse
-	if err := json.Unmarshal(raw, &stream); err != nil {
-		settleAttemptOrRelease(ctx, svc, reservation, plan.Model, "failed", service.SourceAttemptFailed, "bad_host_stream")
+	fallbackTried := !routedAIS || strings.EqualFold(upstreamModel, strings.TrimSpace(req.Model))
+	stream, openErrCode, err := openHostStream(upstreamModel)
+	if !fallbackTried && (err != nil || stream.StatusCode >= 400 || strings.TrimSpace(stream.StreamID) == "") {
+		if strings.TrimSpace(stream.StreamID) != "" {
+			_ = closeHostModelStream(stream.StreamID)
+		}
+		fallbackTried = true
+		startedAt = time.Now()
+		stream, openErrCode, err = openHostStream(req.Model)
+	}
+	if err != nil {
+		settleAttemptOrRelease(ctx, svc, reservation, plan.Model, "failed", service.SourceAttemptFailed, openErrCode)
 		return err
 	}
 	initialCompletedAt := time.Now()
@@ -214,7 +248,8 @@ func runStream(ctx context.Context, svc *service.Service, req rpcExecutorRequest
 		settleAttemptOrRelease(ctx, svc, reservation, plan.Model, "failed", service.SourceAttemptFailed, "empty_stream_id")
 		return fmt.Errorf("empty host stream id")
 	}
-	defer func() { _ = closeHostModelStream(stream.StreamID) }()
+	currentStreamID := stream.StreamID
+	defer func() { _ = closeHostModelStream(currentStreamID) }()
 
 	firstChunkAt := time.Time{}
 	completedAt := time.Time{}
@@ -225,8 +260,20 @@ func runStream(ctx context.Context, svc *service.Service, req rpcExecutorRequest
 	}
 	terminal := newStreamTerminalDetector(body)
 	for {
-		chunkRaw, errRead := callHost(pluginabi.MethodHostModelStreamRead, pluginapi.HostModelStreamReadRequest{StreamID: stream.StreamID})
+		chunkRaw, errRead := callHost(pluginabi.MethodHostModelStreamRead, pluginapi.HostModelStreamReadRequest{StreamID: currentStreamID})
 		if errRead != nil {
+			if firstChunkAt.IsZero() && !fallbackTried {
+				_ = closeHostModelStream(currentStreamID)
+				fallbackTried = true
+				buffer.Reset()
+				startedAt = time.Now()
+				if retryStream, _, retryErr := openHostStream(req.Model); retryErr == nil && retryStream.StatusCode < 400 && strings.TrimSpace(retryStream.StreamID) != "" {
+					currentStreamID = retryStream.StreamID
+					continue
+				} else if strings.TrimSpace(retryStream.StreamID) != "" {
+					_ = closeHostModelStream(retryStream.StreamID)
+				}
+			}
 			completedAt = time.Now()
 			parsed := parseExecutorStreamUsage(buffer.Bytes(), req)
 			captureStreamResponseModel()
@@ -247,6 +294,18 @@ func runStream(ctx context.Context, svc *service.Service, req rpcExecutorRequest
 			return err
 		}
 		if chunk.Error != "" {
+			if firstChunkAt.IsZero() && !fallbackTried {
+				_ = closeHostModelStream(currentStreamID)
+				fallbackTried = true
+				buffer.Reset()
+				startedAt = time.Now()
+				if retryStream, _, retryErr := openHostStream(req.Model); retryErr == nil && retryStream.StatusCode < 400 && strings.TrimSpace(retryStream.StreamID) != "" {
+					currentStreamID = retryStream.StreamID
+					continue
+				} else if strings.TrimSpace(retryStream.StreamID) != "" {
+					_ = closeHostModelStream(retryStream.StreamID)
+				}
+			}
 			completedAt = time.Now()
 			parsed := parseExecutorStreamUsage(buffer.Bytes(), req)
 			captureStreamResponseModel()

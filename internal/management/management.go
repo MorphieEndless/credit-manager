@@ -47,6 +47,9 @@ func Routes() []pluginapi.ManagementRoute {
 		{http.MethodPost, "credit-manager/auth-quotas/routing"},
 		{http.MethodPost, "credit-manager/auth-quotas/concurrency"},
 		{http.MethodPost, "credit-manager/auth-quotas/concurrency/batch"},
+		{http.MethodGet, "credit-manager/auth-spend-caps"},
+		{http.MethodPost, "credit-manager/auth-spend-caps"},
+		{http.MethodPost, "credit-manager/auth-spend-caps/recalculate"},
 	}
 	out := make([]pluginapi.ManagementRoute, 0, len(paths))
 	for _, item := range paths {
@@ -183,6 +186,12 @@ func Handle(ctx context.Context, req pluginapi.ManagementRequest) (pluginapi.Man
 		return updateAuthQuotaConcurrencyBatch(ctx, svc, req.Body)
 	case req.Method == http.MethodPost && path == "credit-manager/auth-quotas/concurrency":
 		return updateAuthQuotaConcurrency(ctx, svc, req.Body)
+	case req.Method == http.MethodGet && path == "credit-manager/auth-spend-caps":
+		return listAuthSpendCaps(ctx, svc)
+	case req.Method == http.MethodPost && path == "credit-manager/auth-spend-caps":
+		return upsertAuthSpendCap(ctx, svc, req.Body)
+	case req.Method == http.MethodPost && path == "credit-manager/auth-spend-caps/recalculate":
+		return recalculateAuthSpendCap(ctx, svc, req.Body)
 	default:
 		return jsonErr(http.StatusNotFound, "unknown management route"), nil
 	}

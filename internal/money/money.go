@@ -186,10 +186,32 @@ func Billable(usage TokenUsage, mode string) BillableTokens {
 	}
 }
 
+// ReasoningBillsAsOutput reports whether reasoning tokens are billed at the
+// output token rate on top of usage.Output (e.g. Gemini thoughtsTokenCount).
+func ReasoningBillsAsOutput(model, provider string) bool {
+	p := strings.ToLower(strings.TrimSpace(provider))
+	m := strings.ToLower(strings.TrimSpace(model))
+	if strings.HasPrefix(m, "devin/") {
+		return false
+	}
+	if strings.Contains(m, "gemini") {
+		return true
+	}
+	switch p {
+	case "gemini", "vertex", "vertex-compat", "antigravity", "aistudio":
+		return true
+	default:
+		return false
+	}
+}
+
 // CostFor resolves the accounting mode from an explicit price setting or the
 // model/provider identity, then bills the request.
 func CostFor(usage TokenUsage, price PricePerMTok, model, provider string) (MicroUSD, error) {
 	price.AccountingMode = ResolveAccountingMode(price.AccountingMode, model, provider)
+	if ReasoningBillsAsOutput(model, provider) && usage.Reasoning > 0 {
+		usage.Output = saturatingAdd(usage.Output, usage.Reasoning)
+	}
 	return Cost(usage, price)
 }
 

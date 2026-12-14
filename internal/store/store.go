@@ -38,6 +38,7 @@ var (
 	ErrMonthlyTokenLimitExceeded = errors.New("monthly model token limit exceeded")
 	ErrTotalTokenLimitExceeded   = errors.New("total model token limit exceeded")
 	ErrConcurrentLimit           = errors.New("maximum concurrent requests reached")
+	ErrAuthSpendCapExceeded      = errors.New("auth spend cap exceeded")
 )
 
 // Store owns the SQLite connection pool. MaxOpenConns is intentionally one.

@@ -1611,6 +1611,7 @@
     const data = await api('GET', 'credit-manager/overview' + overviewQuery());
     if (seq !== state.tabLoadSeq) return null;
     state.overview = data;
+    if (data && Array.isArray(data.auth_spend_caps)) renderAuthSpendCaps(data.auth_spend_caps);
     renderKeys(data.keys || []);
     renderOverview(data);
     renderPricing(data.pricing || []);
@@ -6670,6 +6671,99 @@
       await loadUsage(true);
       flash('统计筛选已清除', true);
     } catch (e) { flash(e.message, false); }
+  });
+
+  function renderAuthSpendCaps(caps) {
+    const host = $('authSpendCapSection');
+    if (!host) return;
+    if (Array.isArray(caps)) state.authSpendCaps = caps;
+    const list = Array.isArray(state.authSpendCaps) ? state.authSpendCaps : [];
+    if (!list.length) {
+      host.innerHTML = '';
+      return;
+    }
+    host.innerHTML = list.map(cap => {
+      const capUsd = (Number(cap.cap_micro_usd || 0) / 1e6);
+      const spentUsd = (Number(cap.spent_micro_usd || 0) / 1e6);
+      const pct = capUsd > 0 ? Math.min(100, (spentUsd / capUsd) * 100) : 0;
+      const exhausted = !!cap.exhausted;
+      const enabled = !!cap.enabled;
+      const badgeTone = !enabled ? 'muted' : (exhausted ? 'danger' : 'ok');
+      const badgeText = !enabled ? '未启用上限' : (exhausted ? '已达上限 (已拦截/回退)' : '运行中');
+      const barCls = exhausted ? 'is-exhausted' : (pct >= 80 ? 'is-warn' : '');
+      const authId = String(cap.auth_id || '');
+      return '<article class="card spend-cap-card" data-cap-auth="' + esc(authId) + '">'
+        + '<div class="spend-cap-head">'
+        + '<div class="spend-cap-title"><h3>' + esc(cap.label || authId) + '</h3>'
+        + '<span class="spend-cap-id">' + esc(authId) + '</span></div>'
+        + '<span class="badge ' + badgeTone + '">' + esc(badgeText) + '</span>'
+        + '</div>'
+        + '<div class="spend-cap-metrics">'
+        + '<div class="spend-cap-metric"><span>官方原价累计</span><strong>$' + spentUsd.toFixed(4) + '</strong></div>'
+        + '<div class="spend-cap-metric"><span>可用上限</span><strong>$' + capUsd.toFixed(2) + '</strong></div>'
+        + '<div class="spend-cap-metric"><span>剩余额度</span><strong>$' + (Number(cap.remaining_micro_usd || 0) / 1e6).toFixed(4) + '</strong></div>'
+        + '<div class="spend-cap-metric"><span>计入调用数</span><strong>' + String(cap.ledger_count || 0) + '</strong></div>'
+        + '</div>'
+        + '<div class="spend-cap-bar"><div class="spend-cap-bar-fill ' + barCls + '" style="width:' + pct.toFixed(1) + '%"></div></div>'
+        + '<div class="spend-cap-controls">'
+        + '<label class="auth-quota-filter"><span>上限 ($)</span><input type="number" min="0" step="0.5" class="spend-cap-input" value="' + capUsd.toFixed(2) + '"></label>'
+        + '<button type="button" class="btn sm primary spend-cap-save">保存上限</button>'
+        + '<button type="button" class="btn sm ghost spend-cap-toggle">' + (enabled ? '停用限制' : '启用限制') + '</button>'
+        + '<button type="button" class="btn sm ghost spend-cap-recalc">重算账本</button>'
+        + '</div>'
+        + '</article>';
+    }).join('');
+    host.querySelectorAll('.spend-cap-card').forEach(card => {
+      const authId = card.getAttribute('data-cap-auth') || '';
+      const capObj = list.find(x => x.auth_id === authId) || {};
+      const input = card.querySelector('.spend-cap-input');
+      card.querySelector('.spend-cap-save').addEventListener('click', async () => {
+        try {
+          const usdVal = Number(input.value || 0);
+          if (!Number.isFinite(usdVal) || usdVal < 0) return flash('上限金额无效', false);
+          const res = await api('POST', 'credit-manager/auth-spend-caps', {
+            auth_id: authId,
+            provider: capObj.provider || 'gemini',
+            label: capObj.label || '',
+            cap_micro_usd: Math.round(usdVal * 1e6),
+            enabled: !!capObj.enabled,
+          });
+          if (res && res.item) await refreshAuthSpendCaps();
+          flash('消耗上限已更新', true);
+        } catch (e) { flash(e.message, false); }
+      });
+      card.querySelector('.spend-cap-toggle').addEventListener('click', async () => {
+        try {
+          await api('POST', 'credit-manager/auth-spend-caps', {
+            auth_id: authId,
+            provider: capObj.provider || 'gemini',
+            label: capObj.label || '',
+            cap_micro_usd: Number(capObj.cap_micro_usd || 0),
+            enabled: !capObj.enabled,
+          });
+          await refreshAuthSpendCaps();
+          flash('限制状态已更新', true);
+        } catch (e) { flash(e.message, false); }
+      });
+      card.querySelector('.spend-cap-recalc').addEventListener('click', async () => {
+        try {
+          await api('POST', 'credit-manager/auth-spend-caps/recalculate', { auth_id: authId });
+          await refreshAuthSpendCaps();
+          flash('已从账本重算官方消耗', true);
+        } catch (e) { flash(e.message, false); }
+      });
+    });
+  }
+
+  async function refreshAuthSpendCaps() {
+    try {
+      const res = await api('GET', 'credit-manager/auth-spend-caps');
+      if (res && Array.isArray(res.items)) renderAuthSpendCaps(res.items);
+    } catch (_) {}
+  }
+
+  document.querySelectorAll('.tab[data-tab="auth-quotas"]').forEach(btn => {
+    btn.addEventListener('click', () => { refreshAuthSpendCaps(); });
   });
 
   // boot

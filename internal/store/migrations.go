@@ -469,6 +469,31 @@ var migrations = []migration{
 				PRIMARY KEY (provider, auth_id, kind, after_unix_ms, credit_id)
 			)`,
 		},
+	},
+	{
+		version: 30,
+		name:    "auth_spend_caps",
+		up: []string{
+			`CREATE TABLE IF NOT EXISTS auth_spend_caps (
+				auth_id TEXT PRIMARY KEY,
+				provider TEXT NOT NULL DEFAULT '',
+				label TEXT NOT NULL DEFAULT '',
+				cap_micro_usd INTEGER NOT NULL DEFAULT 0,
+				spent_micro_usd INTEGER NOT NULL DEFAULT 0,
+				enabled INTEGER NOT NULL DEFAULT 1,
+				created_at_unix_ms INTEGER NOT NULL,
+				updated_at_unix_ms INTEGER NOT NULL
+			)`,
+			`CREATE TABLE IF NOT EXISTS auth_spend_cap_ledger (
+				ledger_id TEXT PRIMARY KEY,
+				auth_id TEXT NOT NULL,
+				model TEXT NOT NULL DEFAULT '',
+				cost_micro_usd INTEGER NOT NULL DEFAULT 0,
+				created_at_unix_ms INTEGER NOT NULL,
+				updated_at_unix_ms INTEGER NOT NULL
+			)`,
+			`CREATE INDEX IF NOT EXISTS idx_auth_spend_cap_ledger_auth ON auth_spend_cap_ledger(auth_id)`,
+		},
 	}}
 
 // Migrate applies every pending migration transactionally.

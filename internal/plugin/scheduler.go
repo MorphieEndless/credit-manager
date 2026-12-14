@@ -38,6 +38,9 @@ func pickAuth(raw []byte) ([]byte, error) {
 	authID, handled, err := svc.PickAuthForRequest(ctx, req.Model, headerValueFold(req.Options.Headers, sessionAffinityHeader), headerValueFold(req.Options.Headers, reservationHeader), candidates)
 	if err != nil {
 		recordRejectedFromHeaders(ctx, svc, req.Options.Headers, req.Options.Metadata, firstNonEmpty(req.Model, "unknown"), "failed", service.SourceAttemptRejected, "scheduler_reject:"+err.Error())
+		if errors.Is(err, store.ErrAuthSpendCapExceeded) {
+			return okEnvelope(pluginapi.SchedulerPickResponse{Handled: true, Reject: true, RejectCode: "auth_spend_cap_exceeded", RejectReason: err.Error()})
+		}
 		if errors.Is(err, store.ErrConcurrentLimit) {
 			// Every candidate in every tier is full: terminate selection
 			// cleanly instead of failing the RPC.

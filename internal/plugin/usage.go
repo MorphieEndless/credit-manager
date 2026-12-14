@@ -57,6 +57,7 @@ func handleUsage(raw []byte) ([]byte, error) {
 		if hostUsageFound(usage) {
 			_ = svc.ApplyHostUsageRecord(context.Background(), ledgerID, usage, hostServiceTier(raw))
 		}
+		svc.SyncAuthSpendCapForLedger(context.Background(), ledgerID)
 	}
 	return okEnvelope(map[string]any{})
 }

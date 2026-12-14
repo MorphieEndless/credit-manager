@@ -39,6 +39,10 @@ func getOverview(ctx context.Context, svc *service.Service, query map[string][]s
 	if err != nil {
 		return jsonErr(http.StatusInternalServerError, err.Error()), nil
 	}
+	spendCaps, err := svc.ListAuthSpendCaps(ctx)
+	if err != nil {
+		return jsonErr(http.StatusInternalServerError, err.Error()), nil
+	}
 	recent, err := svc.Store().ListUsage(ctx, filter)
 	if err != nil {
 		return jsonErr(http.StatusInternalServerError, err.Error()), nil
@@ -70,6 +74,7 @@ func getOverview(ctx context.Context, svc *service.Service, query map[string][]s
 		"usage_by_model": byModel,
 		"used_models":    usedModels,
 		"used_auths":     usedAuths,
+		"auth_spend_caps": spendCaps,
 		"filters":        usageFilterView(filter),
 		"recent_usage":   usageViews,
 		"usage_trend":    trend,

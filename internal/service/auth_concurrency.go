@@ -211,6 +211,7 @@ func (s *Service) PickAuthForRequest(ctx context.Context, model, sessionKey, res
 	if err != nil {
 		return "", false, err
 	}
+	exhaustedCaps := s.exhaustedAuthCapSet(ctx)
 	strategy := store.AuthRoutingRoundRobin
 	affinity := false
 	ttl := time.Duration(store.DefaultSessionAffinityTTLSeconds) * time.Second
@@ -226,10 +227,15 @@ func (s *Service) PickAuthForRequest(ctx context.Context, model, sessionKey, res
 	defer s.authMu.Unlock()
 	s.ensureAuthPendingLocked()
 	available := make([]AuthPickCandidate, 0, len(candidates))
+	skippedBySpendCap := false
 	for _, candidate := range candidates {
 		limit := authConcurrencyLimitOf(limits, candidate)
 		provider, id := authLimitProvider(candidate.Provider), strings.TrimSpace(candidate.ID)
 		if id == "" || !candidateUsable(candidate) {
+			continue
+		}
+		if exhaustedCaps[id] {
+			skippedBySpendCap = true
 			continue
 		}
 		if s.authWarmupBusyLocked(provider, id) {
@@ -241,6 +247,9 @@ func (s *Service) PickAuthForRequest(ctx context.Context, model, sessionKey, res
 		available = append(available, candidate)
 	}
 	if len(available) == 0 {
+		if skippedBySpendCap {
+			return "", true, store.ErrAuthSpendCapExceeded
+		}
 		return "", true, store.ErrConcurrentLimit
 	}
 	sort.SliceStable(available, func(i, j int) bool { return strings.TrimSpace(available[i].ID) < strings.TrimSpace(available[j].ID) })

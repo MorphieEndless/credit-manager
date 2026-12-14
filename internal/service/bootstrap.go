@@ -25,7 +25,10 @@ func (s *Service) ensureBootstrap(ctx context.Context) error {
 	if err := s.ensureBootstrapCaller(ctx); err != nil {
 		return err
 	}
-	return s.ensureBootstrapPricing(ctx)
+	if err := s.ensureBootstrapPricing(ctx); err != nil {
+		return err
+	}
+	return s.store.EnsureDefaultAISSpendCap(ctx)
 }
 
 func (s *Service) ensureBootstrapCaller(ctx context.Context) error {
