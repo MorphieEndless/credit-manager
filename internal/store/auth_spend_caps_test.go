@@ -22,13 +22,13 @@ func TestAuthSpendCapSyncIsIdempotentAndTracksOfficialPrice(t *testing.T) {
 	}
 	key, err := st.CreatePluginKey(ctx, PluginKeySpec{
 		CallerID:    "default",
-		Kid:         "k1",
+		Kid:         "test-key-k1",
 		KeyHash:     []byte("test-key-hash-k1-0123456789abcdef"),
 		PepperID:    "p1",
 		Fingerprint: "fp1",
-		Principal:   "cmk:k1",
-		CallerScope: "scope:k1",
-		Label:       "k1",
+		Principal:   "credit-manager:test-key-k1",
+		CallerScope: "credit-manager:test-key-k1",
+		Label:       "test-key-k1",
 		Enabled:     true,
 	})
 	if err != nil {
