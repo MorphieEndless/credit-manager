@@ -20,7 +20,17 @@ func TestAuthSpendCapSyncIsIdempotentAndTracksOfficialPrice(t *testing.T) {
 	if _, err := st.CreateCaller(ctx, CallerSpec{ID: "default", DisplayName: "Default", Enabled: true}); err != nil {
 		t.Fatal(err)
 	}
-	minted, err := st.CreatePluginKey(ctx, PluginKeySpec{CallerID: "default", Label: "k1", Enabled: true}, "secret-123", "p1")
+	key, err := st.CreatePluginKey(ctx, PluginKeySpec{
+		CallerID:    "default",
+		Kid:         "k1",
+		KeyHash:     []byte("test-key-hash-k1-0123456789abcdef"),
+		PepperID:    "p1",
+		Fingerprint: "fp1",
+		Principal:   "cmk:k1",
+		CallerScope: "scope:k1",
+		Label:       "k1",
+		Enabled:     true,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -30,7 +40,7 @@ func TestAuthSpendCapSyncIsIdempotentAndTracksOfficialPrice(t *testing.T) {
 
 	res, err := st.Reserve(ctx, ReserveRequest{
 		CallerID:             "default",
-		PluginKeyID:          minted.Key.ID,
+		PluginKeyID:          key.ID,
 		IdempotencyKey:       "idem-1",
 		Model:                "gemini-4-argon-vertex-sg",
 		RequestTokenEstimate: 1000,
@@ -39,7 +49,6 @@ func TestAuthSpendCapSyncIsIdempotentAndTracksOfficialPrice(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Settled initially with fallback 0 and no auth yet.
 	if _, err := st.Settle(ctx, Settlement{
 		LedgerID:      "led-1",
 		ReservationID: res.ID,
@@ -48,7 +57,6 @@ func TestAuthSpendCapSyncIsIdempotentAndTracksOfficialPrice(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	// Host callback arrives with AIS auth + real tokens.
 	if err := st.UpdateUsageAuth(ctx, "led-1", AuthIdentity{AuthID: DefaultAISAuthID, Provider: "gemini"}); err != nil {
 		t.Fatal(err)
 	}
@@ -64,7 +72,6 @@ func TestAuthSpendCapSyncIsIdempotentAndTracksOfficialPrice(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Sync twice to verify idempotency.
 	if err := st.SyncAuthSpendCapForLedger(ctx, "led-1"); err != nil {
 		t.Fatal(err)
 	}
@@ -75,7 +82,6 @@ func TestAuthSpendCapSyncIsIdempotentAndTracksOfficialPrice(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Official gemini-4-argon: 500k uncached input ($2) + 500k cache ($0.10) + 500k output+reasoning ($10) = $12.10 = 12_100_000
 	if capRow.SpentMicroUSD != 12_100_000 || !capRow.Exhausted || capRow.RemainingMicroUSD != 0 {
 		t.Fatalf("capRow = %+v, want spent=12100000 exhausted=true", capRow)
 	}
